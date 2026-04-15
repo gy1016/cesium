@@ -4,24 +4,36 @@ import DeveloperError from "../Core/DeveloperError.js";
 
 /** @import Cartesian3 from "../Core/Cartesian3.js"; */
 
+/** @typedef {new (accessor: GeometryAccessor) => GeometryReader} GeometryReaderConstructor */
+/** @typedef {new (accessor: GeometryAccessor) => GeometryWriter} GeometryWriterConstructor */
+
 /**
- * Abstract class for reading and writing mesh geometry, agnostic of the underlying rendering representation.
- * Must be implemented by render-side geometry classes to be compatible with EditableMesh.
+ * Adaptor class for reading and writing mesh geometry, agnostic of the underlying rendering representation.
+ * Geometry-owning classes must implement a GeometryReader and GeometryWriter to use this adaptor.
  *
- * Callers must access geometry through {@link GeometryAccessor#withReadAccess}
- * or {@link GeometryAccessor#withWriteAccess}. These methods allow the
- * implementation to create short-lived reader and writer objects that own any
- * staged resources required for the duration of the callback.
+ * The methods {@link GeometryAccessor#withReadAccess} and {@link GeometryAccessor#withWriteAccess} allow the
+ * implementation to create short-lived reader and writer objects that can acquire resources on creation and
+ * release them after the access scope dies.
  *
- * Generally speaking, assume acquiring read or write access is slow and should only be called sparingly (i.e. not for each element read / written).
- * Callbacks are expected to complete synchronously.
+ * Generally speaking, assume acquiring read or write access is slow and should only be called as needed (i.e. batched reads/writes when possible, not for each element read / written).
  *
- * Enforcing whether nested contexts are allowed is up to the implementation.
+ * Other notes:
+ *  - Callbacks are expected to complete synchronously.
+ *  - No checks or enforcement is performed to prevent nested contexts.
  *
- * @abstract
  * @private
  */
 class GeometryAccessor {
+  /**
+   * @protected
+   * @param {GeometryReaderConstructor} [ReaderType=GeometryReader] The reader type used for scoped read sessions.
+   * @param {GeometryWriterConstructor} [WriterType=GeometryWriter] The writer type used for scoped write sessions.
+   */
+  constructor(ReaderType = GeometryReader, WriterType = GeometryWriter) {
+    this._ReaderType = ReaderType;
+    this._WriterType = WriterType;
+  }
+
   /**
    * Executes a function in a context that provides geometry read access.
    *
@@ -30,7 +42,7 @@ class GeometryAccessor {
    * @returns {T} The callback result.
    */
   withReadAccess(callback) {
-    const reader = this._createReader();
+    const reader = new this._ReaderType(this);
     try {
       return callback(reader);
     } finally {
@@ -46,48 +58,37 @@ class GeometryAccessor {
    * @returns {T} The callback result.
    */
   withWriteAccess(callback) {
-    const writer = this._createWriter();
+    const writer = new this._WriterType(this);
     try {
       return callback(writer);
     } finally {
       writer.destroy();
     }
   }
-
-  /**
-   * Creates a reader for a geometry read session.
-   * Implementations may use this to stage data, allocate temporary state, and
-   * acquire any resources needed by the returned reader.
-   *
-   * @protected
-   * @returns {GeometryReader}
-   */
-  _createReader() {
-    DeveloperError.throwInstantiationError();
-  }
-
-  /**
-   * Creates a writer for a geometry write session.
-   * Implementations may use this to stage mutable data, allocate temporary
-   * state, and acquire any resources needed by the returned writer.
-   *
-   * @protected
-   * @returns {GeometryWriter}
-   */
-  _createWriter() {
-    DeveloperError.throwInstantiationError();
-  }
 }
 
 /**
  * Abstract base class for a scoped geometry read session.
- * Implementations own any resources required to read geometry and must release
  * them when {@link GeometryReader#destroy} is called.
  *
  * @abstract
  * @private
  */
 class GeometryReader {
+  /**
+   * Creates a scoped geometry read session.
+   * Implementations may use this to temporarily acquire resources for reading.
+   *
+   * @param {GeometryAccessor} accessor The accessor that owns this session.
+   */
+  constructor(accessor) {
+    if (new.target === GeometryReader) {
+      DeveloperError.throwInstantiationError();
+    }
+
+    this._accessor = accessor;
+  }
+
   /**
    * Releases resources acquired for this read session.
    */
@@ -139,13 +140,30 @@ class GeometryReader {
 
 /**
  * Abstract base class for a scoped geometry write session.
- * A writer also supports all read operations exposed by
- * {@link GeometryReader}.
  *
  * @abstract
  * @private
  */
-class GeometryWriter extends GeometryReader {
+class GeometryWriter {
+  /**
+   * Creates a scoped geometry write session.
+   * Implementations may use this to temporarily acquire resources for writing.
+   *
+   * @param {GeometryAccessor} accessor The accessor that owns this session.
+   */
+  constructor(accessor) {
+    if (new.target === GeometryWriter) {
+      DeveloperError.throwInstantiationError();
+    }
+  }
+
+  /**
+   * Releases resources acquired for this write session.
+   */
+  destroy() {
+    DeveloperError.throwInstantiationError();
+  }
+
   /**
    * Updates the model-space position of a render vertex.
    *
